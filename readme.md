@@ -8,6 +8,19 @@ Real-time, end-to-end encrypted, serverless peer-to-peer co-editing for the **Ac
 
 </div>
 
+## Screenshots
+
+<div align="center">
+<table>
+<tr>
+<td align="center" valign="top"><img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856332/pbeo2sqm2eun30hm4zsf.jpg" width="220" alt="Host room dashboard"><br><sub><b>Host dashboard</b><br>Creator's Files tab — masked invite code, Sync / Relay / Leave, share Project, Folder, Add file, or Open tabs</sub></td>
+<td align="center" valign="top"><img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856411/yfgs0g2bfnezbmlacnhe.jpg" width="220" alt="Guest room dashboard after joining"><br><sub><b>Guest dashboard</b><br>After joining a room — live status, waiting for host to share files</sub></td>
+<td align="center" valign="top"><img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856491/axvkf1pmbqichvy1tfv8.jpg" width="220" alt="Host People tab and settings"><br><sub><b>People &amp; host controls</b><br>Presence stats, live cursor color palette, Bring everyone here, View-only lock, pinned room note, participant cards</sub></td>
+<td align="center" valign="top"><img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856537/qjzf9yiqdhkdhxzn9xim.jpg" width="220" alt="Live remote cursor and user pill in the editor"><br><sub><b>Live cursors</b><br>Your cursor beside a peer's colored caret with name pill in the editor</sub></td>
+</tr>
+</table>
+</div>
+
 ---
 
 ## Table of Contents
