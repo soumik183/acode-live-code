@@ -10,7 +10,7 @@ Real-time, end-to-end encrypted, serverless peer-to-peer co-editing for the **Ac
 
 ## Screenshots
 
-<div align="center" style="overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:10px;">
+<div align="center" style="overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:10px;width:90%;margin:0 auto;">
 <table width="1240">
 <tr>
 <td align="center" valign="top"><img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856332/pbeo2sqm2eun30hm4zsf.jpg" width="300" alt="Host room dashboard"><br><sub><b>Host dashboard</b><br>Creator's Files tab — masked invite code, Sync / Relay / Leave, share Project, Folder, Add file, or Open tabs</sub></td>
