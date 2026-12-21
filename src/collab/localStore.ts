@@ -40,6 +40,7 @@ export interface LiveCodeStore {
 	rememberLastRoom: boolean;
 	maxDirectPeers: number;
 	fileViewMode: "tree" | "flat";
+	customTurnUrl: string;
 	lastCode: string | null;
 	/** Room IDs where the user chose "Cancel / Work virtually" on the install prompt. */
 	dismissedInstallRoomIds: string[];
@@ -59,6 +60,7 @@ export function createDefaultStore(): LiveCodeStore {
 		rememberLastRoom: false,
 		maxDirectPeers: 6,
 		fileViewMode: "tree",
+		customTurnUrl: "",
 		lastCode: null,
 		dismissedInstallRoomIds: [],
 		workspaces: {},
@@ -126,6 +128,10 @@ export function loadStore(): LiveCodeStore {
 				? parsed.lastCode
 				: null;
 		const fileViewMode = parsed.fileViewMode === "flat" ? "flat" : "tree";
+		const customTurnUrl =
+			typeof parsed.customTurnUrl === "string"
+				? parsed.customTurnUrl.trim().slice(0, 240)
+				: "";
 
 		const workspaces: Record<string, LocalWorkspaceRecord> = {};
 		if (!zeroStorage && parsed.workspaces && typeof parsed.workspaces === "object") {
@@ -157,6 +163,7 @@ export function loadStore(): LiveCodeStore {
 			rememberLastRoom,
 			maxDirectPeers,
 			fileViewMode,
+			customTurnUrl,
 			lastCode,
 			dismissedInstallRoomIds,
 			workspaces,

@@ -28,6 +28,7 @@ import {
 } from "./collab/smartFiles";
 import {
 	checkPlatformCapabilities,
+	parseCustomTurnConfig,
 	RoomSession,
 	type ParticipantInfo,
 	type SessionNotice,
@@ -216,8 +217,10 @@ class LiveSharePlugin {
 	private lastWsHashBroadcast = "";
 	private followHost = false;
 	private lastFollowedHostFile: string | null = null;
+	private lastFollowedHostCursor = -1;
 	private lastCursorColor = "#3b82f6";
 	private lastReadOnlyApplied = false;
+	private lockedKickHandled = false;
 
 	// Host/guest file mappings for the active room
 	private fileIdToPath = new Map<string, string>();
@@ -342,6 +345,10 @@ class LiveSharePlugin {
 			onZeroStorageChange: (enabled) => this.handleZeroStorageChange(enabled),
 			onRememberLastRoomChange: (enabled) => this.handleRememberLastRoomChange(enabled),
 			onMaxDirectPeersChange: (count) => this.handleMaxDirectPeersChange(count),
+			onCustomTurnUrlChange: (url) => {
+				this.settings.customTurnUrl = url.trim().slice(0, 240);
+				saveStore(this.settings);
+			},
 			onCursorColorChange: (color) => {
 				this.lastCursorColor = color;
 				this.session?.setCursorColor(color);
@@ -350,11 +357,15 @@ class LiveSharePlugin {
 			onFollowHostChange: (enabled) => {
 				this.followHost = Boolean(enabled);
 				this.lastFollowedHostFile = null;
+				this.lastFollowedHostCursor = -1;
 				if (this.followHost) this.maybeFollowHost();
 				this.refreshSidebar();
 			},
 			onReadOnlyChange: (readOnly) => {
 				this.session?.setReadOnlyMode(readOnly);
+			},
+			onRoomLockedChange: (locked) => {
+				this.session?.setRoomLocked(locked);
 			},
 			onAnnouncementChange: (text) => {
 				this.session?.setAnnouncement(text);
@@ -500,6 +511,17 @@ class LiveSharePlugin {
 		};
 	}
 
+	private computeModifiedPaths(): Set<string> {
+		const out = new Set<string>();
+		if (!this.session || !this.linkedWorkspace) return out;
+		const localHashes = this.linkedWorkspace.fileHashes;
+		const remoteHashes = this.session.getFileHashes();
+		const diff = diffWorkspaces(localHashes, remoteHashes);
+		for (const p of diff.added) out.add(p);
+		for (const p of diff.modified) out.add(p);
+		return out;
+	}
+
 	private refreshSidebar(): void {
 		if (!this.sidebar) return;
 		const folderState = this.computeFolderMatchState();
@@ -510,12 +532,14 @@ class LiveSharePlugin {
 			zeroStorage: this.settings.zeroStorage,
 			rememberLastRoom: this.settings.rememberLastRoom,
 			maxDirectPeers: this.settings.maxDirectPeers,
+			customTurnUrl: this.settings.customTurnUrl,
 			lastCode: this.settings.lastCode,
 			busy: this.busy,
 			busyMessage: this.busyMessage,
 			hasProjectFolder: getAddedFolders().length > 0,
 			lastShareReport: this.lastShareReport,
 			activeFilePath: this.activeFilePath,
+			modifiedPaths: this.computeModifiedPaths(),
 			canSaveToDevice: Boolean(
 				(this.session?.isCreator && this.pathToUrl.size > 0) ||
 					this.linkedWorkspace !== null,
@@ -653,6 +677,7 @@ class LiveSharePlugin {
 		}
 
 		try {
+			const turnConfig = parseCustomTurnConfig(this.settings.customTurnUrl);
 			const session = new RoomSession({
 				credentials,
 				isCreator,
@@ -660,9 +685,27 @@ class LiveSharePlugin {
 				signalingMode: this.settings.signalingMode,
 				zeroStorage: this.settings.zeroStorage,
 				maxDirectPeers: this.settings.maxDirectPeers,
+				turnConfig: turnConfig.length > 0 ? turnConfig : undefined,
 				onSnapshot: (snapshot) => {
 					if (gen !== this.sessionGen) return;
 					this.lastSnapshot = snapshot;
+					// Advisory room lock: warn newly joined guests if host locked the room
+					if (
+						!isCreator &&
+						snapshot.roomLocked &&
+						!this.lockedKickHandled &&
+						snapshot.files.length === 0 &&
+						!this.activeFilePath
+					) {
+						this.lockedKickHandled = true;
+						this.idleNotice = {
+							id: "room-locked",
+							level: "warn",
+							message: "This room is locked by the host.",
+						};
+						void this.leaveRoom();
+						return;
+					}
 					// Broadcast short workspace hash via microtask (never re-entrant, never TDZ)
 					const hashToShare = this.linkedWorkspace
 						? this.linkedWorkspace.lastContentHash.slice(0, 8)
@@ -722,6 +765,8 @@ class LiveSharePlugin {
 		this.lastWsHashBroadcast = "";
 		this.followHost = false;
 		this.lastFollowedHostFile = null;
+		this.lastFollowedHostCursor = -1;
+		this.lockedKickHandled = false;
 		this.lastReadOnlyApplied = false;
 
 		const session = this.session;
@@ -834,7 +879,17 @@ class LiveSharePlugin {
 		if (!host?.file) return;
 		if (host.file !== this.lastFollowedHostFile && host.file !== this.activeFilePath) {
 			this.lastFollowedHostFile = host.file;
+			this.lastFollowedHostCursor = host.cursor;
 			this.handleFollowParticipant(host);
+			return;
+		}
+		// Smooth viewport tracking when host moves cursor inside the same file
+		if (
+			host.file === this.activeFilePath &&
+			Math.abs(host.cursor - this.lastFollowedHostCursor) >= 40
+		) {
+			this.lastFollowedHostCursor = host.cursor;
+			this.binding?.revealOffset(host.cursor);
 		}
 	}
 
@@ -1033,6 +1088,7 @@ class LiveSharePlugin {
 			} catch {
 				// ignore
 			}
+			this.binding?.revealOffset(targetCursor);
 		}, 250);
 	}
 

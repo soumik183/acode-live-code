@@ -494,6 +494,29 @@ export class CodeMirrorYBinding {
 		}
 	}
 
+	/**
+	 * Smoothly scrolls the CodeMirror viewport to a character offset (used by Follow Host Live).
+	 */
+	revealOffset(offset: number): void {
+		const target = this.target;
+		if (!target) return;
+		const view = target.view;
+		const len = view.state.doc.length;
+		const clamped = Math.max(0, Math.min(len, Math.floor(offset)));
+		try {
+			const scrollIntoView = (
+				this.viewMod as unknown as {
+					EditorView?: { scrollIntoView?: (pos: number, spec?: { y?: string }) => unknown };
+				}
+			).EditorView?.scrollIntoView;
+			if (typeof scrollIntoView === "function") {
+				view.dispatch({ effects: scrollIntoView(clamped, { y: "center" }) });
+			}
+		} catch {
+			// Ignore if older CM6 build lacks scrollIntoView effect
+		}
+	}
+
 	detach(): void {
 		if (this.target && this.supportsCursors && this.cursorEffect) {
 			try {

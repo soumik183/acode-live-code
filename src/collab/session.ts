@@ -37,6 +37,8 @@ import {
 	ChunkReassembler,
 	createTransferId,
 	MAX_RECEIVE_PAYLOAD_BYTES,
+	maybeGzipCompress,
+	maybeGzipDecompress,
 	PeerRateLimiter,
 	RoomCipher,
 } from "./crypto";
@@ -146,12 +148,41 @@ export interface SessionSnapshot {
 	participants: ParticipantInfo[];
 	projectName: string | null;
 	readOnly: boolean;
+	roomLocked: boolean;
 	announcement: string;
 	focusBeacon: FocusBeacon | null;
+	transferProgress: { received: number; total: number } | null;
 	workspaceFingerprint: WorkspaceFingerprint;
 	files: SharedFileSummary[];
 	notice: SessionNotice | null;
 	telemetry: TelemetrySnapshot;
+}
+
+/**
+ * Parses an optional user-provided TURN URL string into Trystero TurnServerConfig[].
+ * Supports `turn:host:port`, `turns:host:port`, or `turn:user:pass@host:port`.
+ */
+export function parseCustomTurnConfig(raw?: string): TurnServerConfig[] {
+	if (!raw || typeof raw !== "string") return [];
+	const trimmed = raw.trim();
+	if (!trimmed) return [];
+	const parts = trimmed.split(/[\s,]+/).filter(Boolean).slice(0, 4);
+	const out: TurnServerConfig[] = [];
+	for (const part of parts) {
+		const m = part.match(/^(turns?):(?:([^:@\s]+):([^@\s]+)@)?([^\s?]+(?:\?[^\s]*)?)$/i);
+		if (!m) continue;
+		const scheme = m[1].toLowerCase();
+		const username = m[2];
+		const credential = m[3];
+		const host = m[4];
+		const cfg: TurnServerConfig = { urls: `${scheme}:${host}` };
+		if (username && credential) {
+			cfg.username = username;
+			cfg.credential = credential;
+		}
+		out.push(cfg);
+	}
+	return out;
 }
 
 export interface RoomSessionOptions {
@@ -447,6 +478,8 @@ export class RoomSession {
 	private readonly fileTextObservers = new Map<string, { text: Y.Text; fn: () => void }>();
 	private readonly fileHashCache = new Map<string, { byteLength: number; hash: string }>();
 	private cachedFingerprint: WorkspaceFingerprint | null = null;
+	private cachedFileList: SharedFileSummary[] | null = null;
+	private transferProgress: { received: number; total: number } | null = null;
 	private fileListTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(options: RoomSessionOptions) {
@@ -493,6 +526,7 @@ export class RoomSession {
 		this.filesObserveHandler = () => {
 			if (this.destroyed) return;
 			this.cachedFingerprint = null;
+			this.cachedFileList = null;
 			this.syncFileTextObservers();
 			this.scheduleFileListRefresh();
 		};
@@ -860,7 +894,7 @@ export class RoomSession {
 				// Verify and decrypt application-layer AES-256-GCM envelope (single or chunked)
 				this.cipher
 					.openAny(data)
-					.then((opened) => {
+					.then(async (opened) => {
 						if (!isCurrent() || this.tracker.isPeerQuarantined(ctx.peerId)) return;
 						if (!opened.ok) {
 							const q = this.tracker.recordRejectedFrame(ctx.peerId);
@@ -882,16 +916,34 @@ export class RoomSession {
 							payload = opened.plaintext;
 						} else {
 							const reassembled = this.chunkReassembler.push(ctx.peerId, opened);
-							if (reassembled.status === "pending") return;
+							if (reassembled.status === "pending") {
+								this.transferProgress = {
+									received: reassembled.received,
+									total: reassembled.total,
+								};
+								this.scheduleSnapshotEmit();
+								return;
+							}
 							if (reassembled.status === "invalid") {
+								this.transferProgress = null;
 								this.tracker.recordRejectedFrame(ctx.peerId);
 								this.scheduleSnapshotEmit();
 								return;
 							}
+							this.transferProgress = null;
 							payload = reassembled.payload;
 						}
 
-						const result = handleSyncMessage(this.doc, payload, REMOTE_ORIGIN);
+						const decodedPayload = await maybeGzipDecompress(payload);
+						if (!isCurrent() || this.tracker.isPeerQuarantined(ctx.peerId)) return;
+						if (!decodedPayload) {
+							logger.warn("sync", "Failed decompressing gzip sync payload");
+							this.tracker.recordMalformed(ctx.peerId);
+							this.scheduleSnapshotEmit();
+							return;
+						}
+
+						const result = handleSyncMessage(this.doc, decodedPayload, REMOTE_ORIGIN);
 						if (!result.ok) {
 							const q = this.tracker.recordMalformed(ctx.peerId);
 							if (!q.isQuarantined || q.quarantinedNow) {
@@ -956,6 +1008,9 @@ export class RoomSession {
 				this.peerIds.delete(peerId);
 				this.rateLimiter.delete(peerId);
 				this.chunkReassembler.deletePeer(peerId);
+				if (this.chunkReassembler.activeCount === 0) {
+					this.transferProgress = null;
+				}
 				if (userId && this.userIdToPeerId.get(userId) === peerId) {
 					this.userIdToPeerId.delete(userId);
 				}
@@ -1328,44 +1383,38 @@ export class RoomSession {
 		const gen = this.transportGen;
 		const options = target ? { target } : undefined;
 
-		if (data.byteLength <= CHUNK_PLAINTEXT_BYTES) {
-			this.cipher
-				.seal(data)
-				.then((sealed) => {
-					if (gen !== this.transportGen || this.destroyed || this.yjsAction !== action) {
-						return;
-					}
-					this.tracker.recordEncryptedSent();
-					this.tracker.recordBytesSent(sealed.byteLength);
-					return action.send(sealed, options);
-				})
-				.catch((err) => {
-					if (gen !== this.transportGen || this.destroyed) return;
-					this.tracker.recordSendFailure();
-					const now = Date.now();
-					if (now - this.lastSendErrorLogAt > LOG_COOLDOWN_MS) {
-						this.lastSendErrorLogAt = now;
-						logger.warn("sync", "Action send failed", err);
-					}
-				});
-			return;
-		}
-
-		// Smart streaming chunked send for arbitrarily large payloads (keeps each frame <= ~200 KB)
-		const transferId = createTransferId();
-		const totalChunks = Math.ceil(data.byteLength / CHUNK_PLAINTEXT_BYTES);
 		(async () => {
+			// Compress large payloads with native gzip before sealing/chunking (4-6x faster on code)
+			const wire = await maybeGzipCompress(data);
+			if (gen !== this.transportGen || this.destroyed || this.yjsAction !== action) {
+				return;
+			}
+
+			if (wire.byteLength <= CHUNK_PLAINTEXT_BYTES) {
+				const sealed = await this.cipher.seal(wire);
+				if (gen !== this.transportGen || this.destroyed || this.yjsAction !== action) {
+					return;
+				}
+				this.tracker.recordEncryptedSent();
+				this.tracker.recordBytesSent(sealed.byteLength);
+				await action.send(sealed, options);
+				return;
+			}
+
+			// Smart streaming chunked send for arbitrarily large payloads (keeps each frame <= ~200 KB)
+			const transferId = createTransferId();
+			const totalChunks = Math.ceil(wire.byteLength / CHUNK_PLAINTEXT_BYTES);
 			for (let idx = 0; idx < totalChunks; idx++) {
 				if (gen !== this.transportGen || this.destroyed || this.yjsAction !== action) {
 					return;
 				}
 				const start = idx * CHUNK_PLAINTEXT_BYTES;
-				const end = Math.min(data.byteLength, start + CHUNK_PLAINTEXT_BYTES);
+				const end = Math.min(wire.byteLength, start + CHUNK_PLAINTEXT_BYTES);
 				const sealed = await this.cipher.sealChunk(
 					transferId,
 					idx,
 					totalChunks,
-					data.subarray(start, end),
+					wire.subarray(start, end),
 				);
 				if (gen !== this.transportGen || this.destroyed || this.yjsAction !== action) {
 					return;
@@ -1383,7 +1432,7 @@ export class RoomSession {
 			const now = Date.now();
 			if (now - this.lastSendErrorLogAt > LOG_COOLDOWN_MS) {
 				this.lastSendErrorLogAt = now;
-				logger.warn("sync", "Chunked action send failed", err);
+				logger.warn("sync", "Action send failed", err);
 			}
 		});
 	}
@@ -1417,6 +1466,19 @@ export class RoomSession {
 
 	isReadOnlyMode(): boolean {
 		return this.meta.get("readOnly") === 1;
+	}
+
+	setRoomLocked(locked: boolean): void {
+		if (this.destroyed || !this.isCreator) return;
+		this.doc.transact(() => {
+			this.meta.set("locked", locked ? 1 : 0);
+		}, LOCAL_ORIGIN);
+		this.tracker.pushActivity("share", locked ? "Host locked room to new joiners" : "Host unlocked room");
+		this.emitSnapshot();
+	}
+
+	isRoomLocked(): boolean {
+		return this.meta.get("locked") === 1;
 	}
 
 	setAnnouncement(text: string): void {
@@ -1685,7 +1747,10 @@ export class RoomSession {
 		return toDelete.length;
 	}
 
-	addSharedFiles(entries: Array<{ path: string; content: string }>): string[] {
+	addSharedFiles(
+		entries: Array<{ path: string; content: string }>,
+		opts?: { silent?: boolean },
+	): string[] {
 		if (this.destroyed || entries.length === 0) return [];
 		const added: string[] = [];
 		let totalBytes = 0;
@@ -1703,12 +1768,16 @@ export class RoomSession {
 			}
 		}, LOCAL_ORIGIN);
 		if (added.length > 0) {
-			this.tracker.pushActivity(
-				"share",
-				`Shared ${added.length} file${added.length === 1 ? "" : "s"} (${formatBytes(totalBytes)})`,
-			);
-			this.syncFileTextObservers();
-			this.emitSnapshot();
+			this.cachedFileList = null;
+			this.cachedFingerprint = null;
+			if (!opts?.silent) {
+				this.tracker.pushActivity(
+					"share",
+					`Shared ${added.length} file${added.length === 1 ? "" : "s"} (${formatBytes(totalBytes)})`,
+				);
+				this.syncFileTextObservers();
+				this.emitSnapshot();
+			}
 		}
 		return added;
 	}
@@ -1756,14 +1825,14 @@ export class RoomSession {
 			}
 
 			try {
-				const added = this.addSharedFiles(batch);
+				const added = this.addSharedFiles(batch, { silent: true });
 				allAdded.push(...added);
 			} catch (err) {
 				// Isolate failures: retry items individually so one bad entry never blocks others
 				for (const item of batch) {
 					if (this.destroyed || shouldCancel?.()) break;
 					try {
-						const added = this.addSharedFiles([item]);
+						const added = this.addSharedFiles([item], { silent: true });
 						allAdded.push(...added);
 					} catch {
 						failed++;
@@ -1782,6 +1851,14 @@ export class RoomSession {
 			if (i < entries.length && delayMs > 0) {
 				await new Promise((r) => setTimeout(r, delayMs));
 			}
+		}
+		if (allAdded.length > 0 && !this.destroyed) {
+			this.tracker.pushActivity(
+				"share",
+				`Shared ${allAdded.length} file${allAdded.length === 1 ? "" : "s"}`,
+			);
+			this.syncFileTextObservers();
+			this.emitSnapshot();
 		}
 		return allAdded;
 	}
@@ -1837,6 +1914,7 @@ export class RoomSession {
 	}
 
 	getFileList(): SharedFileSummary[] {
+		if (this.cachedFileList) return this.cachedFileList;
 		const list: SharedFileSummary[] = [];
 		this.files.forEach((yText, path) => {
 			const safe = normalizeRelativePath(path);
@@ -1857,6 +1935,7 @@ export class RoomSession {
 			});
 		});
 		list.sort((a, b) => a.path.localeCompare(b.path));
+		this.cachedFileList = list;
 		return list;
 	}
 
@@ -1875,6 +1954,7 @@ export class RoomSession {
 				if (!this.destroyed) {
 					this.fileHashCache.delete(safe);
 					this.cachedFingerprint = null;
+					this.cachedFileList = null;
 					this.scheduleFileListRefresh();
 				}
 			};
@@ -1888,6 +1968,7 @@ export class RoomSession {
 				this.fileTextObservers.delete(path);
 				this.fileHashCache.delete(path);
 				this.cachedFingerprint = null;
+				this.cachedFileList = null;
 			}
 		}
 	}
@@ -2017,8 +2098,10 @@ export class RoomSession {
 			participants: this.getParticipants(editingSet),
 			projectName: this.getProjectName(),
 			readOnly: this.isReadOnlyMode(),
+			roomLocked: this.isRoomLocked(),
 			announcement: this.getAnnouncement(),
 			focusBeacon: this.getFocusBeacon(),
+			transferProgress: this.transferProgress ? { ...this.transferProgress } : null,
 			workspaceFingerprint: this.getWorkspaceFingerprint(),
 			files: this.getFileList(),
 			notice: this.notice,
@@ -2058,6 +2141,7 @@ export class RoomSession {
 		this.peerSyncTimers.clear();
 		this.rateLimiter.clear();
 		this.chunkReassembler.clear();
+		this.transferProgress = null;
 
 		for (const unsub of this.roomUnsubs) {
 			try {

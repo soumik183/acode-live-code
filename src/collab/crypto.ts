@@ -18,10 +18,105 @@ export const CHUNK_PLAINTEXT_BYTES = 192 * 1024; // 192 KB per wire chunk (keeps
 export const MAX_RECEIVE_PAYLOAD_BYTES = 12 * 1024 * 1024; // Per-frame wire cap (chunks reassemble unlimited payloads)
 export const CHUNK_TRANSFER_TTL_MS = 60_000;
 export const MAX_CONCURRENT_TRANSFERS_PER_PEER = 16;
+export const GZIP_THRESHOLD_BYTES = 16 * 1024; // Compress payloads >= 16 KB when native CompressionStream is available
 
 const HKDF_SALT = new TextEncoder().encode("acode-liveshare:e2ee-salt:v2");
 const HKDF_INFO = new TextEncoder().encode("acode-liveshare:yjs-payload:v2");
 const textEncoder = new TextEncoder();
+
+export function isGzipPayload(data: Uint8Array): boolean {
+	return data.byteLength >= 10 && data[0] === 0x1f && data[1] === 0x8b;
+}
+
+function getCompressionCtor(name: "CompressionStream" | "DecompressionStream"): (new (format: "gzip") => {
+	readable: ReadableStream<Uint8Array>;
+	writable: WritableStream<Uint8Array>;
+}) | null {
+	try {
+		const ctor = (globalThis as Record<string, unknown>)[name];
+		return typeof ctor === "function" ? (ctor as new (format: "gzip") => {
+			readable: ReadableStream<Uint8Array>;
+			writable: WritableStream<Uint8Array>;
+		}) : null;
+	} catch {
+		return null;
+	}
+}
+
+async function pipeStreamBytes(
+	stream: { readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> },
+	input: Uint8Array,
+): Promise<Uint8Array> {
+	const writer = stream.writable.getWriter();
+	const copy = new Uint8Array(input.byteLength);
+	copy.set(input);
+	const writePromise = writer.write(copy).then(() => writer.close());
+	// Prevent unhandled rejection if reader fails first on corrupt input
+	writePromise.catch(() => {});
+	const reader = stream.readable.getReader();
+	const chunks: Uint8Array[] = [];
+	let totalLen = 0;
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			if (value && value.byteLength > 0) {
+				chunks.push(value);
+				totalLen += value.byteLength;
+			}
+		}
+		await writePromise;
+	} catch (err) {
+		void writer.abort().catch(() => {});
+		void reader.cancel().catch(() => {});
+		throw err;
+	}
+	const out = new Uint8Array(totalLen);
+	let offset = 0;
+	for (const c of chunks) {
+		out.set(c, offset);
+		offset += c.byteLength;
+	}
+	return out;
+}
+
+/**
+ * Compresses large payloads using native gzip (zero bundle cost).
+ * Returns the original bytes untouched if below threshold, unsupported, or not smaller.
+ */
+export async function maybeGzipCompress(data: Uint8Array): Promise<Uint8Array> {
+	if (data.byteLength < GZIP_THRESHOLD_BYTES) return data;
+	const Ctor = getCompressionCtor("CompressionStream");
+	if (!Ctor) return data;
+	try {
+		const compressed = await pipeStreamBytes(new Ctor("gzip"), data);
+		if (
+			compressed.byteLength > 0 &&
+			compressed.byteLength < data.byteLength * 0.88 &&
+			isGzipPayload(compressed)
+		) {
+			return compressed;
+		}
+		return data;
+	} catch {
+		return data;
+	}
+}
+
+/**
+ * Decompresses gzip payloads (magic bytes 0x1f 0x8b).
+ * Returns `null` if decompression fails or API is unavailable.
+ */
+export async function maybeGzipDecompress(data: Uint8Array): Promise<Uint8Array | null> {
+	if (!isGzipPayload(data)) return data;
+	const Ctor = getCompressionCtor("DecompressionStream");
+	if (!Ctor) return null;
+	try {
+		return await pipeStreamBytes(new Ctor("gzip"), data);
+	} catch {
+		return null;
+	}
+}
 
 export function createTransferId(): number {
 	const buf = new Uint32Array(1);

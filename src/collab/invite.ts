@@ -98,6 +98,85 @@ export function parseInviteCode(input: string): ParseInviteResult {
 	return { ok: true, credentials: credentialsFromHex(hex) };
 }
 
+export type ExtractInviteResult =
+	| { ok: true; credentials: RoomCredentials }
+	| { ok: false; error: string };
+
+/**
+ * Smartly extracts a valid Live Code invite key from clipboard text (including
+ * shared messages like "Join my room: AL-XXXX-…"). Never returns partial/junk
+ * text; returns a specific, user-facing error explaining what is wrong.
+ */
+export function extractInviteCodeFromText(raw: string): ExtractInviteResult {
+	if (typeof raw !== "string" || !raw.trim()) {
+		return { ok: false, error: "Clipboard is empty. Copy an invite code first." };
+	}
+
+	// 1. Direct parse first (fast path for clean or messy-separator codes)
+	const trimmed = raw.trim();
+	if (trimmed.length <= MAX_INPUT_LENGTH) {
+		const direct = normalizeInviteHex(trimmed);
+		if (direct) {
+			return { ok: true, credentials: credentialsFromHex(direct) };
+		}
+	}
+
+	// 2. Scan inside longer text (e.g. WhatsApp/Telegram share message) for exact valid key first
+	const groupedAl = trimmed.match(
+		/\bAL[\s\-_.]*([0-9a-f]{4}(?:[\s\-_.]*[0-9a-f]{4}){7})\b/i,
+	);
+	if (groupedAl) {
+		const body = groupedAl[1].replace(/[\s\-_.]+/g, "").toLowerCase();
+		if (body.length === INVITE_HEX_LENGTH && /^[0-9a-f]+$/.test(body)) {
+			return { ok: true, credentials: credentialsFromHex(body) };
+		}
+	}
+
+	// 3. Scan for standalone AL + 32 hex chars with no separators
+	const compactAl = trimmed.match(/\bAL([0-9a-fA-F]{32})\b/i);
+	if (compactAl) {
+		return { ok: true, credentials: credentialsFromHex(compactAl[1].toLowerCase()) };
+	}
+
+	// 4. Scan for standalone 32-char raw hex key
+	const rawHex = trimmed.match(/\b([0-9a-fA-F]{32})\b/);
+	if (rawHex) {
+		return { ok: true, credentials: credentialsFromHex(rawHex[1].toLowerCase()) };
+	}
+
+	// 5. Fallback: try parsing the whole string if spaces/separators split groups differently
+	const alSpan = trimmed.match(/\bAL[\-_.\s]*([0-9a-zA-Z\-_.]+)/i);
+	if (alSpan) {
+		const body = alSpan[1].replace(/[\s\-_.]+/g, "");
+		if (body.length === INVITE_HEX_LENGTH && /^[0-9a-fA-F]+$/.test(body)) {
+			return { ok: true, credentials: credentialsFromHex(body.toLowerCase()) };
+		}
+		if (body.length >= 4 && /[^0-9a-fA-F]/.test(body)) {
+			return {
+				ok: false,
+				error: "Invite code has invalid characters (expected hex 0–9, A–F).",
+			};
+		}
+		if (body.length > 0 && body.length < INVITE_HEX_LENGTH && /^[0-9a-fA-F]+$/.test(body)) {
+			return {
+				ok: false,
+				error: `Invite code is incomplete (${body.length} of ${INVITE_HEX_LENGTH} hex chars).`,
+			};
+		}
+		if (body.length > INVITE_HEX_LENGTH && /^[0-9a-fA-F]+$/.test(body)) {
+			return {
+				ok: false,
+				error: `Invite code has too many characters (${body.length} instead of ${INVITE_HEX_LENGTH}).`,
+			};
+		}
+	}
+
+	return {
+		ok: false,
+		error: "No valid invite code in clipboard (expected AL-XXXX-…).",
+	};
+}
+
 export function maskInviteCode(code: string): string {
 	const hex = normalizeInviteHex(code);
 	if (!hex) return "AL-…";

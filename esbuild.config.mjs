@@ -47,6 +47,8 @@ const buildConfig = {
   },
   bundle: true,
   minify: true,
+  legalComments: "none",
+  drop: ["debugger"],
   platform: "browser",
   target: ["chrome90"],
   format: "iife",

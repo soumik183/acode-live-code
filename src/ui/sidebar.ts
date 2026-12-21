@@ -1,4 +1,8 @@
-import { maskInviteCode, parseInviteCode } from "../collab/invite";
+import {
+	extractInviteCodeFromText,
+	maskInviteCode,
+	parseInviteCode,
+} from "../collab/invite";
 import {
 	formatBytes,
 	totalSkipped,
@@ -2254,6 +2258,64 @@ const CSS = `
 		transition: none !important;
 	}
 }
+/* Modified/new file dot vs linked local folder */
+.als-mod-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: #f59e0b;
+	flex-shrink: 0;
+	box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+}
+/* Fallback colors for older Android WebViews (Chrome 90-110) lacking color-mix() */
+@supports not (background: color-mix(in srgb, red 50%, blue)) {
+	.als-row-active {
+		background: rgba(59, 130, 246, 0.16);
+		border-color: rgba(59, 130, 246, 0.42);
+	}
+	.als-tree-row-folder-open {
+		background: rgba(148, 163, 184, 0.12);
+	}
+	.als-tree-children-active {
+		border-left-color: rgba(59, 130, 246, 0.55);
+	}
+	.als-depth-chip {
+		background: rgba(59, 130, 246, 0.16);
+		border-color: rgba(59, 130, 246, 0.35);
+	}
+	.als-notice-warn {
+		background: rgba(245, 158, 11, 0.14);
+		border-color: rgba(245, 158, 11, 0.38);
+	}
+	.als-notice-error {
+		background: rgba(239, 68, 68, 0.14);
+		border-color: rgba(239, 68, 68, 0.38);
+	}
+	.als-notice-success {
+		background: rgba(16, 185, 129, 0.14);
+		border-color: rgba(16, 185, 129, 0.38);
+	}
+	.als-busy-bar {
+		background: rgba(59, 130, 246, 0.14);
+		border-color: rgba(59, 130, 246, 0.38);
+	}
+	.als-chip-ok {
+		background: rgba(16, 185, 129, 0.16);
+		border-color: rgba(16, 185, 129, 0.35);
+	}
+	.als-chip-warn {
+		background: rgba(245, 158, 11, 0.16);
+		border-color: rgba(245, 158, 11, 0.35);
+	}
+	.als-chip-err {
+		background: rgba(239, 68, 68, 0.16);
+		border-color: rgba(239, 68, 68, 0.35);
+	}
+	.als-chip-blue {
+		background: rgba(59, 130, 246, 0.16);
+		border-color: rgba(59, 130, 246, 0.35);
+	}
+}
 `;
 
 export interface SidebarViewModel {
@@ -2263,12 +2325,14 @@ export interface SidebarViewModel {
 	zeroStorage: boolean;
 	rememberLastRoom: boolean;
 	maxDirectPeers: number;
+	customTurnUrl: string;
 	lastCode: string | null;
 	busy: boolean;
 	busyMessage: string | null;
 	hasProjectFolder: boolean;
 	lastShareReport: ShareReport | null;
 	activeFilePath: string | null;
+	modifiedPaths: Set<string>;
 	canSaveToDevice: boolean;
 	linkedFolderName: string | null;
 	folderMatch: FolderMatchResult;
@@ -2285,9 +2349,11 @@ export interface SidebarCallbacks {
 	onZeroStorageChange: (enabled: boolean) => void;
 	onRememberLastRoomChange: (enabled: boolean) => void;
 	onMaxDirectPeersChange: (count: number) => void;
+	onCustomTurnUrlChange: (url: string) => void;
 	onCursorColorChange: (color: string) => void;
 	onFollowHostChange: (enabled: boolean) => void;
 	onReadOnlyChange: (readOnly: boolean) => void;
+	onRoomLockedChange: (locked: boolean) => void;
 	onAnnouncementChange: (text: string) => void;
 	onBringAllHere: () => void;
 	onJumpToBeacon: () => void;
@@ -2476,7 +2542,75 @@ function getFileExtStyle(path: string): { label: string; color: string } {
 	}
 }
 
+function hexToRgba(hex: string, alpha: number): string {
+	const clean = hex.replace("#", "");
+	if (clean.length !== 6) return `rgba(100, 116, 139, ${alpha})`;
+	const r = parseInt(clean.slice(0, 2), 16);
+	const g = parseInt(clean.slice(2, 4), 16);
+	const b = parseInt(clean.slice(4, 6), 16);
+	if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+		return `rgba(100, 116, 139, ${alpha})`;
+	}
+	return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+interface CordovaClipboard {
+	copy?: (text: string, onSuccess?: () => void, onError?: (err: unknown) => void) => void;
+	paste?: (onSuccess: (text: string) => void, onError?: (err: unknown) => void) => void;
+}
+
+function getCordovaClipboard(): CordovaClipboard | null {
+	try {
+		const win = window as unknown as {
+			cordova?: { plugins?: { clipboard?: CordovaClipboard } };
+		};
+		return win.cordova?.plugins?.clipboard ?? null;
+	} catch {
+		return null;
+	}
+}
+
 async function copyTextWithFallback(text: string): Promise<boolean> {
+	// 1. Native Android Cordova clipboard (most reliable in Acode WebView)
+	const native = getCordovaClipboard();
+	if (typeof native?.copy === "function") {
+		const ok = await new Promise<boolean>((resolve) => {
+			let settled = false;
+			const timer = setTimeout(() => {
+				if (!settled) {
+					settled = true;
+					resolve(false);
+				}
+			}, 1200);
+			try {
+				native.copy!(
+					text,
+					() => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolve(true);
+						}
+					},
+					() => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolve(false);
+						}
+					},
+				);
+			} catch {
+				if (!settled) {
+					settled = true;
+					clearTimeout(timer);
+					resolve(false);
+				}
+			}
+		});
+		if (ok) return true;
+	}
+	// 2. Standard browser Clipboard API
 	if (navigator.clipboard?.writeText) {
 		try {
 			await navigator.clipboard.writeText(text);
@@ -2485,6 +2619,7 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
 			// fall through
 		}
 	}
+	// 3. Legacy execCommand fallback
 	try {
 		const ta = document.createElement("textarea");
 		ta.value = text;
@@ -2499,6 +2634,85 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+type ReadClipboardResult =
+	| { ok: true; text: string }
+	| { ok: false; reason: "unavailable" | "denied" };
+
+async function readClipboardWithFallback(): Promise<ReadClipboardResult> {
+	// 1. Native Android Cordova clipboard (works reliably in Acode mobile app)
+	const native = getCordovaClipboard();
+	if (typeof native?.paste === "function") {
+		const res = await new Promise<ReadClipboardResult | null>((resolve) => {
+			let settled = false;
+			const timer = setTimeout(() => {
+				if (!settled) {
+					settled = true;
+					resolve(null);
+				}
+			}, 1500);
+			try {
+				native.paste!(
+					(text) => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolve({ ok: true, text: typeof text === "string" ? text : "" });
+						}
+					},
+					() => {
+						if (!settled) {
+							settled = true;
+							clearTimeout(timer);
+							resolve(null);
+						}
+					},
+				);
+			} catch {
+				if (!settled) {
+					settled = true;
+					clearTimeout(timer);
+					resolve(null);
+				}
+			}
+		});
+		if (res) return res;
+	}
+
+	// 2. Standard browser Clipboard API
+	if (typeof navigator.clipboard?.readText === "function") {
+		try {
+			const text = await navigator.clipboard.readText();
+			return { ok: true, text: typeof text === "string" ? text : "" };
+		} catch (err) {
+			const name = err instanceof Error ? err.name : "";
+			if (name === "NotAllowedError" || name === "SecurityError") {
+				return { ok: false, reason: "denied" };
+			}
+		}
+	}
+
+	// 3. Legacy execCommand("paste") fallback (supported in some older WebViews)
+	try {
+		const ta = document.createElement("textarea");
+		ta.style.position = "fixed";
+		ta.style.opacity = "0";
+		ta.style.left = "-9999px";
+		ta.setAttribute("aria-hidden", "true");
+		document.body.appendChild(ta);
+		ta.focus();
+		const ok = document.execCommand("paste");
+		const val = ta.value;
+		document.body.removeChild(ta);
+		if (ok && typeof val === "string") {
+			return { ok: true, text: val };
+		}
+	} catch {
+		// fall through
+	}
+
+	return { ok: false, reason: "unavailable" };
 }
 
 interface CustomSelectOption<T extends string> {
@@ -2707,6 +2921,7 @@ export class LiveShareSidebar {
 	private readonly forgetBtn: HTMLButtonElement;
 	private readonly modeSelect: CustomSelect<SignalingMode>;
 	private readonly maxDirectSelect: CustomSelect<string>;
+	private readonly customTurnInput: HTMLInputElement;
 	private readonly zeroStorageCheck: HTMLInputElement;
 	private readonly zeroStorageRow: HTMLLabelElement;
 	private readonly zeroStorageState: HTMLElement;
@@ -2790,6 +3005,9 @@ export class LiveShareSidebar {
 	private readonly readOnlyCheck: HTMLInputElement;
 	private readonly readOnlyRow: HTMLLabelElement;
 	private readonly readOnlyState: HTMLElement;
+	private readonly lockRoomCheck: HTMLInputElement;
+	private readonly lockRoomRow: HTMLLabelElement;
+	private readonly lockRoomState: HTMLElement;
 	private readonly announceInput: HTMLInputElement;
 	private readonly announceSendBtn: HTMLButtonElement;
 	private readonly guestFollowRow: HTMLLabelElement;
@@ -2824,6 +3042,7 @@ export class LiveShareSidebar {
 	private initializedTreeExpand = false;
 	private reportExpanded = false;
 	private flatRenderLimit = 200;
+	private expandedFolderLimits = new Map<string, number>();
 
 	private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 	private diagResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2913,6 +3132,12 @@ export class LiveShareSidebar {
 		this.codeInput.autocomplete = "off";
 		this.codeInput.addEventListener("input", () => {
 			this.validateJoinInput(false);
+		});
+		this.codeInput.addEventListener("paste", (ev) => {
+			const pasted = ev.clipboardData?.getData("text");
+			if (typeof pasted !== "string") return;
+			ev.preventDefault();
+			this.applySmartInviteText(pasted);
 		});
 		this.codeInput.addEventListener("keydown", (ev) => {
 			if (ev.key === "Enter") {
@@ -3044,6 +3269,22 @@ export class LiveShareSidebar {
 		this.rememberCodeCheck = remToggle.input;
 		this.rememberCodeState = remToggle.state;
 		settingsBody.appendChild(remToggle.row);
+
+		const turnWrap = el("div", "als-setting-group");
+		turnWrap.appendChild(el("span", "als-label", "Custom TURN server (optional)"));
+		this.customTurnInput = el("input", "als-input als-input-sm");
+		this.customTurnInput.type = "text";
+		this.customTurnInput.placeholder = "turn:user:pass@host:3478";
+		this.customTurnInput.autocomplete = "off";
+		this.customTurnInput.setAttribute("spellcheck", "false");
+		this.customTurnInput.addEventListener("change", () => {
+			this.callbacks.onCustomTurnUrlChange(this.customTurnInput.value);
+		});
+		this.customTurnInput.addEventListener("blur", () => {
+			this.callbacks.onCustomTurnUrlChange(this.customTurnInput.value);
+		});
+		turnWrap.appendChild(this.customTurnInput);
+		settingsBody.appendChild(turnWrap);
 
 		this.settingsDetails.appendChild(settingsBody);
 		this.idleView.appendChild(this.settingsDetails);
@@ -3400,6 +3641,16 @@ export class LiveShareSidebar {
 		this.readOnlyState = roToggle.state;
 		this.hostControlBox.appendChild(roToggle.row);
 
+		const lockToggle = this.createToggleRow(
+			"Lock room",
+			"Block new joiners (advisory)",
+			(checked) => this.callbacks.onRoomLockedChange(checked),
+		);
+		this.lockRoomRow = lockToggle.row;
+		this.lockRoomCheck = lockToggle.input;
+		this.lockRoomState = lockToggle.state;
+		this.hostControlBox.appendChild(lockToggle.row);
+
 		const annRow = el("div", "als-input-row als-input-row-note");
 		this.announceInput = el("input", "als-input als-input-sm");
 		this.announceInput.type = "text";
@@ -3735,6 +3986,7 @@ export class LiveShareSidebar {
 		if (!isRoom) {
 			this.codeExpanded = false;
 			this.flatRenderLimit = 200;
+			this.expandedFolderLimits.clear();
 			this.renderIdle(vm);
 		} else {
 			this.renderRoom(vm, vm.session!);
@@ -3758,6 +4010,13 @@ export class LiveShareSidebar {
 		this.modeSelect.setDisabled(disabled);
 		this.maxDirectSelect.setValue(String(vm.maxDirectPeers));
 		this.maxDirectSelect.setDisabled(disabled);
+		if (
+			document.activeElement !== this.customTurnInput &&
+			this.customTurnInput.value !== vm.customTurnUrl
+		) {
+			this.customTurnInput.value = vm.customTurnUrl;
+		}
+		this.customTurnInput.disabled = disabled;
 		this.zeroStorageCheck.checked = vm.zeroStorage;
 		this.zeroStorageState.textContent = vm.zeroStorage ? "ON" : "OFF";
 		this.zeroStorageRow.setAttribute("data-disabled", "false");
@@ -3885,6 +4144,9 @@ export class LiveShareSidebar {
 		this.readOnlyCheck.checked = session.readOnly;
 		this.readOnlyState.textContent = session.readOnly ? "ON" : "OFF";
 		this.readOnlyRow.setAttribute("data-disabled", "false");
+		this.lockRoomCheck.checked = session.roomLocked;
+		this.lockRoomState.textContent = session.roomLocked ? "ON" : "OFF";
+		this.lockRoomRow.setAttribute("data-disabled", "false");
 		this.bringAllBtn.disabled = !vm.activeFilePath;
 		if (document.activeElement !== this.announceInput && this.announceInput.value !== session.announcement) {
 			this.announceInput.value = session.announcement;
@@ -3965,8 +4227,15 @@ export class LiveShareSidebar {
 		this.saveDeviceBtn.classList.toggle("als-hidden", !vm.canSaveToDevice);
 		this.saveDeviceBtn.disabled = vm.busy;
 
-		this.busyRow.classList.toggle("als-hidden", !vm.busy);
-		this.busyText.textContent = vm.busyMessage ?? "Working…";
+		const tp = session.transferProgress;
+		const showBusy = vm.busy || tp !== null;
+		this.busyRow.classList.toggle("als-hidden", !showBusy);
+		this.busyText.textContent = vm.busy
+			? (vm.busyMessage ?? "Working…")
+			: tp
+				? `Receiving ${tp.received}/${tp.total} chunks…`
+				: "Working…";
+		this.stopShareBtn.classList.toggle("als-hidden", !vm.busy);
 
 		this.renderShareReport(vm.lastShareReport, session.isCreator);
 		this.renderFiles(session.files, vm.activeFilePath, session.isCreator, session.projectName);
@@ -4117,8 +4386,14 @@ export class LiveShareSidebar {
 			}
 		}
 
+		const modSet = this.lastVm?.modifiedPaths;
+		const modKey = modSet && modSet.size > 0 ? Array.from(modSet).sort().join(",") : "";
+		const folderLimitsKey = Array.from(this.expandedFolderLimits.entries())
+			.map(([k, v]) => `${k}=${v}`)
+			.sort()
+			.join(",");
 		const expandKey = Array.from(this.expandedFolders).sort().join(",");
-		const key = `${this.fileViewMode}::${this.flatRenderLimit}::${projectName ?? ""}::${isCreator}::${this.fileQuery}::${activeFilePath ?? ""}::${expandKey}::${filtered.map((f) => `${f.path}|${f.byteLength}`).join(";;")}`;
+		const key = `${this.fileViewMode}::${this.flatRenderLimit}::${folderLimitsKey}::${modKey}::${projectName ?? ""}::${isCreator}::${this.fileQuery}::${activeFilePath ?? ""}::${expandKey}::${filtered.map((f) => `${f.path}|${f.byteLength}`).join(";;")}`;
 		if (key === this.lastFilesKey) return;
 		this.lastFilesKey = key;
 
@@ -4290,10 +4565,39 @@ export class LiveShareSidebar {
 			} else if (depth >= 5) {
 				childrenEl.classList.add("als-tree-children-deep");
 			}
-			for (const child of node.children) {
+			const limit = this.expandedFolderLimits.get(node.path) ?? 200;
+			const visibleChildren =
+				node.children.length > limit ? node.children.slice(0, limit) : node.children;
+			for (const child of visibleChildren) {
 				childrenEl.appendChild(
 					this.buildTreeNode(child, activeFilePath, isCreator, forceExpand, depth + 1),
 				);
+			}
+			const remainingChildren = node.children.length - visibleChildren.length;
+			if (remainingChildren > 0) {
+				const moreBtn = el(
+					"button",
+					"als-btn als-btn-sm",
+					`Show more (${remainingChildren})`,
+				);
+				moreBtn.type = "button";
+				moreBtn.style.margin = "3px 0";
+				moreBtn.style.height = "24px";
+				moreBtn.style.fontSize = "10px";
+				moreBtn.addEventListener("click", (ev) => {
+					ev.stopPropagation();
+					this.expandedFolderLimits.set(node.path, limit + 200);
+					this.lastFilesKey = "";
+					if (this.lastVm?.session) {
+						this.renderFiles(
+							this.lastVm.session.files,
+							this.lastVm.activeFilePath,
+							this.lastVm.session.isCreator,
+							this.lastVm.session.projectName,
+						);
+					}
+				});
+				childrenEl.appendChild(moreBtn);
 			}
 			wrap.appendChild(childrenEl);
 		}
@@ -4325,8 +4629,8 @@ export class LiveShareSidebar {
 		const extStyle = getFileExtStyle(base);
 		const extBadge = el("span", "als-ext-dot", extStyle.label);
 		extBadge.style.color = extStyle.color;
-		extBadge.style.borderColor = `color-mix(in srgb, ${extStyle.color} 35%, transparent)`;
-		extBadge.style.background = `color-mix(in srgb, ${extStyle.color} 12%, transparent)`;
+		extBadge.style.borderColor = hexToRgba(extStyle.color, 0.35);
+		extBadge.style.background = hexToRgba(extStyle.color, 0.14);
 		row.appendChild(extBadge);
 
 		// Per-row isolated horizontal scroll container: ONLY this row scrolls left/right
@@ -4343,6 +4647,14 @@ export class LiveShareSidebar {
 		row.appendChild(scroller);
 
 		const right = el("div", "als-row-right");
+		right.style.flexDirection = "row";
+		right.style.alignItems = "center";
+		right.style.gap = "5px";
+		if (this.lastVm?.modifiedPaths?.has(path)) {
+			const dot = el("span", "als-mod-dot");
+			dot.title = "Differs from linked local folder";
+			right.appendChild(dot);
+		}
 		right.appendChild(el("span", "als-size", formatBytes(byteLength)));
 		row.appendChild(right);
 
@@ -4581,31 +4893,75 @@ export class LiveShareSidebar {
 		this.buttonLoadTimers.add(timer);
 	}
 
+	private setJoinError(message: string): void {
+		this.codeError.textContent = message;
+		this.codeError.classList.toggle("als-hidden", !message);
+	}
+
+	private applySmartInviteText(raw: string): boolean {
+		const extracted = extractInviteCodeFromText(raw);
+		if (!extracted.ok) {
+			this.setJoinError(extracted.error);
+			return false;
+		}
+		this.codeInput.value = extracted.credentials.code;
+		this.setJoinError("");
+		return true;
+	}
+
 	private async pasteIntoJoinInput(): Promise<void> {
-		if (!navigator.clipboard?.readText) return;
-		this.pulseButtonLoading(this.pasteBtn, undefined, 320);
+		if (this.pasteBtn.dataset.alsLoading === "1") return;
+		this.pasteBtn.dataset.alsLoading = "1";
+		this.pasteBtn.classList.add("als-btn-loading");
+		this.pasteBtn.replaceChildren(el("span", "als-spinner"));
+
+		let restoreDelay = 0;
+		let showCheck = false;
 		try {
-			const text = await navigator.clipboard.readText();
-			if (text) {
-				this.codeInput.value = text.trim();
-				this.validateJoinInput(false);
+			const res = await readClipboardWithFallback();
+			if (!res.ok) {
+				this.setJoinError(
+					res.reason === "denied"
+						? "Clipboard permission blocked — long-press the field to paste."
+						: "Clipboard unavailable — long-press the field to paste.",
+				);
+				this.codeInput.focus();
+				return;
+			}
+			if (this.applySmartInviteText(res.text)) {
+				showCheck = true;
+				restoreDelay = 650;
 				this.codeInput.focus();
 			}
-		} catch {
-			this.codeInput.focus();
+		} finally {
+			this.pasteBtn.classList.remove("als-btn-loading");
+			if (showCheck) {
+				const okIcon = createIcon(ICONS.check, 14);
+				okIcon.style.color = "var(--als-ok)";
+				this.pasteBtn.replaceChildren(okIcon);
+				const t = setTimeout(() => {
+					this.buttonLoadTimers.delete(t);
+					this.pasteBtn.dataset.alsLoading = "";
+					if (this.pasteBtn.isConnected) {
+						this.pasteBtn.replaceChildren(createIcon(ICONS.paste, 14));
+					}
+				}, restoreDelay);
+				this.buttonLoadTimers.add(t);
+			} else {
+				this.pasteBtn.dataset.alsLoading = "";
+				this.pasteBtn.replaceChildren(createIcon(ICONS.paste, 14));
+			}
 		}
 	}
 
 	private validateJoinInput(showEmptyError: boolean): boolean {
 		const raw = this.codeInput.value;
 		if (!raw.trim() && !showEmptyError) {
-			this.codeError.textContent = "";
-			this.codeError.classList.add("als-hidden");
+			this.setJoinError("");
 			return false;
 		}
 		const parsed = parseInviteCode(raw);
-		this.codeError.textContent = parsed.ok ? "" : parsed.error;
-		this.codeError.classList.toggle("als-hidden", parsed.ok);
+		this.setJoinError(parsed.ok ? "" : parsed.error);
 		return parsed.ok;
 	}
 

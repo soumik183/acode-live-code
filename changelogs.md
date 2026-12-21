@@ -1,23 +1,31 @@
 # Changelogs
 
+## 1.1.0
+
+### Unlimited Scaling & Transport Engine
+- **All sharing limits made unlimited:** max file size, total workspace size, file count, folder depth (cycle-protected via `visitedDirs` & symlink skipping), and path length — while strictly rejecting absolute paths, `..`, empty segments, NUL/control chars, secrets, PEM private keys, and binary files.
+- **Streaming E2EE chunking (`0x03`):** Large payloads automatically split into authenticated `192 KB` `AES-256-GCM` frames with separate room-bound AAD, out-of-order reassembly, duplicate filtering, TTL pruning, and live `Receiving X/Y chunks…` progress.
+- **Native gzip payload compression:** Compresses large payloads (`≥ 16 KB`) via browser `CompressionStream("gzip")` before E2EE sealing/chunking (with automatic fallback and corrupt-stream error handling).
+- **Non-blocking advisory hints:** Lightweight notices appear above `2 MB`/file, `32 MB` total, or `1,000` files without ever blocking uploads.
+
+### Performance & Packaging
+- **Cached file list & silent batch uploads:** Eliminates redundant per-snapshot `Y.Text` reads/sorts during cursor/presence/ping ticks and emits a single snapshot after batched uploads.
+- **Parallel file operations:** Bounded parallel read/write pools (concurrency `4`), in-flight directory creation dedup, cached directory listings, and single automatic retry (`80 ms`) on transient SAF/filesystem errors.
+- **3× smaller package & icon:** Enabled `DEFLATE` level `9` in `plugin.zip` (`~283 KB`), stripped legal comments / `debugger` in `dist/main.js`, and optimized `icon.png` (`512×512`) from `183 KB` to `4.3 KB`.
+
+### UI, UX & Collaboration
+- **Per-row horizontal file tree scrolling:** Swipe left/right on only a deeply nested or long file/folder row with dynamic edge fade cues and tap-vs-swipe protection while icons, sizes, and `×` buttons stay pinned.
+- **Bounded deep-tree indentation & DOM caps:** Solid guide lines for levels 1–5, dashed guides for levels 6–7, capped indent at level 8+ with `L{n}` depth chips, active-file ancestor highlighting, and `200`-row caps with **Show more** in both Tree and Flat views.
+- **Smart Paste button & Android clipboard bridge:** Uses native Cordova clipboard (`Acode`), `navigator.clipboard.readText`, and `execCommand` fallbacks; extracts only valid `AL-XXXX-…` invite keys (even from chat messages) or shows a specific error without polluting the input.
+- **Inline alignment & older WebView compatibility:** Locked `Paste` and `Set` rows with high-specificity CSS Grid immune to Acode global styles, and added `@supports not (color-mix(...))` + `rgba()` fallbacks for Chrome/WebView 90–110.
+- **New collaboration controls:** Host **Lock room** toggle (advisory), smooth **Follow host live** viewport auto-scroll to cursor, amber dots for files differing from the linked local folder, and optional **Custom TURN server** setting in **Settings**.
+- **Unified secret-redacting logger:** Centralized `[LiveCode:<scope>]` logger with automatic secret redaction, duplicate coalescing, and RAM-only ring buffer integrated into diagnostics export.
+
 ## 1.0.0
 
-- **All sharing limits made unlimited** with a smart transport engine: max file size, max total workspace, max file count, max folder depth (cycle-protected via `visitedDirs`), and max path length (still strictly rejects absolute paths, `..`, empty segments, and NUL/control chars).
-- Added **smart streaming E2EE chunking** (`0x03` envelope, separate room AAD, `192 KB` wire frames, `ChunkReassembler` with TTL/dedup/per-peer cap) so arbitrarily large files & workspaces sync smoothly over WebRTC without hitting frame caps.
-- Added lightweight non-blocking **advisory hints** (`buildAdvisoryHint`) for large files (`> 2 MB`), workspaces (`> 32 MB`), and projects (`≥ 1000` files); upgraded `presence` schema (`maxBytes: 4096`) and `PeerRateLimiter` (`240/s`, burst `512`).
-- Faster parallel upload/download/link/sync pools (concurrency `4`) with in-flight directory creation dedup, cached dir listings, single automatic retry (`80 ms`), byte-aware batched uploads (`25` files / `256 KB`) with per-batch error isolation, and flat-view DOM capping (`Show all`).
-- Updated plugin price to `69` (`com.live.code`).
-- Added **Workspace Fingerprint & Folder Sync Engine**: deterministic SHA-256 `structureHash` + `contentHash`, live same-folder verification (`wsHash` broadcast in presence showing `same` / `diff` per peer), incremental diff sync (writes only new/changed files), guest & host **Download / Install project folder** (with first-time install prompt + Cancel, skips prompt when already installed), **Link existing folder** with mismatch warning, and versioned `localStore` with LRU cap and corrupt-JSON recovery.
-- Renamed plugin to **Live Code** (`com.live.code`).
-- Full project/folder structure sharing with **Tree / Flat** view toggle, collapsible folders with counts & sizes, `.gitignore` parsing, visited-URL loop protection, cancelable scan progress (`Stop`), chunked WebRTC sync, inspectable RAM-only **Share Report** (showing skipped paths & reasons), single-file add, active Acode workspace **Project** share, and host remove-file / remove-folder controls.
-- Initial release of Live Code for Acode.
-- Minimalist custom `icon.png` (512×512 PNG) designed for Acode Live Share.
-- Serverless P2P co-editing using Yjs CRDT + Trystero WebRTC with Nostr/BitTorrent/MQTT signaling fallback and auto-reconnect backoff.
-- Overlay scaling via Trystero `scale()` (up to 64 users, configurable 4–12 direct links per phone), adaptive presence/ping throttling, jittered sync, and searchable participant/file lists.
-- Pure in-memory Live Monitor: topology/hops, RTT latency, traffic counters, live editing badges, activity feed, coalesced error log, peer quarantine, and secret-free diagnostics export.
-- Domain-separated SHA-256 credential derivation (`roomId`, signaling key, and local IndexedDB name never expose the raw invite secret).
-- Application-layer E2EE envelope encryption (`HKDF-SHA256` → non-extractable `AES-256-GCM` with random 96-bit IV and room-bound AAD) on all Yjs sync messages across direct and multi-hop overlay peers.
-- Enforced security hardening: 12 MB `maxReceiveBytes` cap, validated presence schema, path validation on incoming `files` keys, per-peer inbound rate limiting, enforced malformed-packet quarantine, secret-path and embedded PEM private-key scanning, and privacy-by-default (`rememberLastRoom` off).
-- Custom CodeMirror 6 ↔ `Y.Text` binding using Acode's runtime CodeMirror modules.
-- Smart file sharing (open tabs and recursive folder picker) with secret, binary, ignored-directory, and size/count filters.
-- Live presence list with tap-to-follow and explicit host **Save to device**.
+- Initial release of **Live Code** (`com.live.code`) for Acode.
+- Serverless P2P real-time co-editing powered by Yjs CRDT + Trystero WebRTC (`Nostr → BitTorrent → MQTT` auto-fallback, overlay scaling up to 64 users, and auto-reconnect backoff).
+- Triple-layer encryption: WebRTC DTLS, encrypted signaling, and custom `RoomCipher` (`HKDF-SHA256 → AES-256-GCM`) with domain-separated SHA-256 room/key/DB derivation.
+- Full project/folder/file/open-tabs sharing with `.gitignore` support, **Tree / Flat** view, RAM-only **Share Report**, and host remove-file/folder controls.
+- **Workspace Fingerprint & Folder Sync Engine:** SHA-256 `structureHash` / `contentHash`, live same-folder verification, incremental diff sync, first-time install prompt, and **Link existing folder**.
+- Live multi-color CodeMirror 6 remote cursors & selections, **People** tab with 16-color swatch picker, **View-only lock**, pinned room note, **Bring everyone to my file**, and pure in-memory **Live Monitor**.

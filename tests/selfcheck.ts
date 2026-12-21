@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import {
 	credentialsFromHex,
+	extractInviteCodeFromText,
 	formatInviteCode,
 	generateInviteCredentials,
 	maskInviteCode,
@@ -40,10 +41,13 @@ import {
 	hasWriteWork,
 	sanitizeFolderName,
 } from "../src/collab/workspaceSync";
-import { RoomSession } from "../src/collab/session";
+import { parseCustomTurnConfig, RoomSession } from "../src/collab/session";
 import {
 	ChunkReassembler,
 	ENVELOPE_MIN_BYTES,
+	isGzipPayload,
+	maybeGzipCompress,
+	maybeGzipDecompress,
 	PeerRateLimiter,
 	RoomCipher,
 	sha256Hex,
@@ -141,6 +145,39 @@ test("invite: normalize messy paste and reject invalid", () => {
 	assert.equal(parseInviteCode("AL-" + "a".repeat(300)).ok, false);
 	assert.equal(maskInviteCode(messy), "AL-0123-…-CDEF");
 	assert.equal(maskInviteCode("invalid"), "AL-…");
+});
+
+test("invite: smart extraction pulls only valid key or reports specific error", () => {
+	const hex = "0123456789abcdef0123456789abcdef";
+	const expected = formatInviteCode(hex);
+
+	// Extracts valid key from a full shared chat message (even with trailing text on the same line)
+	const msg = `Join my Live Code room! 🚀\nCode: ${expected.toLowerCase()} and enjoy!\nTap Join.`;
+	const ok1 = extractInviteCodeFromText(msg);
+	assert.equal(ok1.ok, true);
+	if (ok1.ok) assert.equal(ok1.credentials.code, expected);
+
+	// Extracts standalone raw 32-char hex inside text
+	const ok2 = extractInviteCodeFromText(`room key is ${hex} thanks`);
+	assert.equal(ok2.ok, true);
+	if (ok2.ok) assert.equal(ok2.credentials.code, expected);
+
+	// Specific helpful errors for empty, incomplete, invalid chars, and junk text
+	const empty = extractInviteCodeFromText("   ");
+	assert.equal(empty.ok, false);
+	if (!empty.ok) assert.ok(empty.error.toLowerCase().includes("empty"));
+
+	const short = extractInviteCodeFromText("AL-0123-4567");
+	assert.equal(short.ok, false);
+	if (!short.ok) assert.ok(short.error.toLowerCase().includes("incomplete"));
+
+	const badChars = extractInviteCodeFromText("AL-0123-ZZZZ-89AB-CDEF-0123-4567-89AB-CDEF");
+	assert.equal(badChars.ok, false);
+	if (!badChars.ok) assert.ok(badChars.error.toLowerCase().includes("invalid characters"));
+
+	const junk = extractInviteCodeFromText("hello world https://example.com");
+	assert.equal(junk.ok, false);
+	if (!junk.ok) assert.ok(junk.error.toLowerCase().includes("no valid invite code"));
 });
 
 // 2. Smart file rules
@@ -610,6 +647,31 @@ async function runAsyncTests(): Promise<void> {
 		assert.equal(reassembler.activeCount, 0);
 	}
 
+	// Native gzip compression helper: skips tiny payloads, compresses large text, handles corrupt safely
+	const tiny = new TextEncoder().encode("tiny-edit");
+	assert.equal(await maybeGzipCompress(tiny), tiny);
+	const compressible = new TextEncoder().encode("export function helloWorld() { return 42; }\n".repeat(600));
+	const gz = await maybeGzipCompress(compressible);
+	if (typeof CompressionStream === "function") {
+		assert.equal(isGzipPayload(gz), true);
+		assert.ok(gz.byteLength < compressible.byteLength * 0.25);
+		const inflated = await maybeGzipDecompress(gz);
+		assert.ok(inflated);
+		assert.deepEqual(inflated, compressible);
+		const corrupt = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x01]);
+		assert.equal(await maybeGzipDecompress(corrupt), null);
+	}
+
+	// Custom TURN parser
+	assert.deepEqual(parseCustomTurnConfig(""), []);
+	assert.deepEqual(parseCustomTurnConfig("not-a-turn-url"), []);
+	const parsedTurns = parseCustomTurnConfig("turn:u1:p1@relay.example.com:3478, turns:t.example.com:5349");
+	assert.equal(parsedTurns.length, 2);
+	assert.equal(parsedTurns[0].urls, "turn:relay.example.com:3478");
+	assert.equal(parsedTurns[0].username, "u1");
+	assert.equal(parsedTurns[0].credential, "p1");
+	assert.equal(parsedTurns[1].urls, "turns:t.example.com:5349");
+
 	const tamperedIv = new Uint8Array(sealed1);
 	tamperedIv[2] ^= 0x01;
 	assert.deepEqual(await cipherPeer.open(tamperedIv), { ok: false, reason: "decrypt-failed" });
@@ -791,6 +853,16 @@ test("workspaceSync: fingerprints, diffing, same-folder matching & safe folder n
 		shouldCancel: () => seenBatch >= 1,
 	});
 	assert.equal(addedPartial.length, 20);
+
+	// Cached file list stays identical until files mutate; room lock toggles cleanly
+	const fl1 = createdSession.getFileList();
+	const fl2 = createdSession.getFileList();
+	assert.equal(fl1, fl2);
+	assert.equal(createdSession.isRoomLocked(), false);
+	createdSession.setRoomLocked(true);
+	assert.equal(createdSession.isRoomLocked(), true);
+	createdSession.setRoomLocked(false);
+	assert.equal(createdSession.isRoomLocked(), false);
 
 	await createdSession.destroy();
 	passed++;

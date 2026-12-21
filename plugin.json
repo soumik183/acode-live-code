@@ -3,7 +3,7 @@
   "id": "com.live.code",
   "name": "Live Code",
   "main": "main.js",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "readme": "readme.md",
   "changelogs": "changelogs.md",
   "repository": "https://github.com/Acode-Foundation/AcodeTSTemplate.git",
