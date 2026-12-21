@@ -11,19 +11,19 @@ Real-time, end-to-end encrypted, serverless peer-to-peer co-editing for the **Ac
 ## Screenshots
 
 <div style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:14px;padding-bottom:10px;-webkit-overflow-scrolling:touch;">
-<figure style="flex:0 0 90%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
+<figure style="flex:0 0 70%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
 <img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856332/pbeo2sqm2eun30hm4zsf.jpg" width="420" style="width:100%;border-radius:12px;" alt="Host room dashboard">
 <figcaption><sub><b>Host dashboard</b> — Creator's Files tab: masked invite code, Sync / Relay / Leave, share Project, Folder, Add file, or Open tabs</sub></figcaption>
 </figure>
-<figure style="flex:0 0 90%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
+<figure style="flex:0 0 70%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
 <img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856411/yfgs0g2bfnezbmlacnhe.jpg" width="420" style="width:100%;border-radius:12px;" alt="Guest room dashboard after joining">
 <figcaption><sub><b>Guest dashboard</b> — After joining a room: live status, waiting for host to share files</sub></figcaption>
 </figure>
-<figure style="flex:0 0 90%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
+<figure style="flex:0 0 70%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
 <img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856491/axvkf1pmbqichvy1tfv8.jpg" width="420" style="width:100%;border-radius:12px;" alt="Host People tab and settings">
 <figcaption><sub><b>People &amp; host controls</b> — Presence stats, live cursor color palette, Bring everyone here, View-only lock, pinned room note, participant cards</sub></figcaption>
 </figure>
-<figure style="flex:0 0 90%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
+<figure style="flex:0 0 70%;max-width:420px;scroll-snap-align:center;margin:0;text-align:center;">
 <img src="https://res.cloudinary.com/dnsvnesix/image/upload/v1797856537/qjzf9yiqdhkdhxzn9xim.jpg" width="420" style="width:100%;border-radius:12px;" alt="Live remote cursor and user pill in the editor">
 <figcaption><sub><b>Live cursors</b> — Your cursor beside a peer's colored caret with name pill in the editor</sub></figcaption>
 </figure>
